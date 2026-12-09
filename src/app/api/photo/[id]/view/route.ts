@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSignedReadUrl } from "@/lib/r2";
+import { getCacheableSignedReadUrl } from "@/lib/r2";
 
 export async function GET(
   req: NextRequest,
@@ -17,9 +17,9 @@ export async function GET(
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const signedUrl = await getSignedReadUrl(photo.objectKey);
-  const response = NextResponse.redirect(signedUrl);
-  // Cache for 55 min (presigned URL TTL is 60 min — leave 5 min margin)
-  response.headers.set("Cache-Control", "private, max-age=3300, immutable");
+  const { url, maxAge } = await getCacheableSignedReadUrl(photo.objectKey);
+  const response = NextResponse.redirect(url);
+  // Solo mientras la URL firmada sigue vigente (margen de 5 min incluido)
+  response.headers.set("Cache-Control", `private, max-age=${maxAge}`);
   return response;
 }

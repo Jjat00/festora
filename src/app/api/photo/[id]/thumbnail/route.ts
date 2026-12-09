@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSignedReadUrl } from "@/lib/r2";
+import { getCacheableSignedReadUrl } from "@/lib/r2";
 
 export async function GET(
   req: NextRequest,
@@ -18,11 +18,10 @@ export async function GET(
   }
 
   const key = photo.thumbnailKey ?? photo.objectKey;
-  const signedUrl = await getSignedReadUrl(key);
-  // Redirigir a la presigned URL de R2
-  // No cachear el redirect — el browser debe pedir una URL fresca en cada reload.
-  // La imagen en sí se cachea por R2/CDN con sus propios headers.
-  const response = NextResponse.redirect(signedUrl, { status: 302 });
-  response.headers.set("Cache-Control", "no-store");
+  // La URL firmada se repite durante una hora: el navegador reutiliza la
+  // miniatura de su caché y la redirección se guarda solo mientras la URL vale.
+  const { url, maxAge } = await getCacheableSignedReadUrl(key);
+  const response = NextResponse.redirect(url, { status: 302 });
+  response.headers.set("Cache-Control", `private, max-age=${maxAge}`);
   return response;
 }

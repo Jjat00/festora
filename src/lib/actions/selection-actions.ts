@@ -1,48 +1,45 @@
 "use server";
 
+import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
+import { canAccessGallery, selectionsLocked, setPhotoSelection } from "@/lib/selection";
 
+/**
+ * Favorita desde el panel del fotógrafo: solo el dueño del proyecto. La galería
+ * pública usa PUT /api/g/[slug]/selection, que reintenta con mala señal.
+ */
 export async function toggleSelection(projectId: string, photoId: string) {
-  // Verify the project is active and the photo belongs to it
+  const session = await auth();
+  if (!session?.user?.id) throw new Error("Not authenticated");
+
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { id: true, status: true, selectionDeadline: true },
+    select: { id: true, userId: true, status: true, selectionDeadline: true },
   });
-  if (!project) throw new Error("Project not found");
-  if (project.status === "LOCKED" || project.status === "ARCHIVED") {
-    throw new Error("Selections are locked");
-  }
-  if (project.selectionDeadline && project.selectionDeadline < new Date()) {
-    throw new Error("Selection deadline has passed");
-  }
+  if (!project || project.userId !== session.user.id) throw new Error("Project not found");
+  if (selectionsLocked(project)) throw new Error("Selections are locked");
 
-  const photo = await prisma.photo.findUnique({
+  const photo = await prisma.photo.findFirst({
     where: { id: photoId, projectId },
-    select: { id: true },
+    select: { id: true, selection: { select: { id: true } } },
   });
   if (!photo) throw new Error("Photo not found");
 
-  // Toggle: if selection exists, delete it; otherwise create it
-  const existing = await prisma.selection.findUnique({
-    where: { photoId },
-  });
-
-  if (existing) {
-    await prisma.selection.delete({ where: { id: existing.id } });
-  } else {
-    await prisma.selection.create({
-      data: { projectId, photoId },
-    });
-  }
-
-  const totalSelected = await prisma.selection.count({
-    where: { projectId },
-  });
-
-  return { selected: !existing, totalSelected };
+  const selected = photo.selection === null;
+  await setPhotoSelection(projectId, photoId, selected);
+  const totalSelected = await prisma.selection.count({ where: { projectId } });
+  return { selected, totalSelected };
 }
 
 export async function computeSmartOrder(projectId: string): Promise<string[]> {
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: { slug: true, pin: true, userId: true, status: true },
+  });
+  if (!project || project.status === "ARCHIVED" || !(await canAccessGallery(project))) {
+    return [];
+  }
+
   // Get selected photos with IA fields
   const selectedPhotos = await prisma.photo.findMany({
     where: {

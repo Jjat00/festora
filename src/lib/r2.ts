@@ -49,6 +49,34 @@ export async function getSignedReadUrl(
   return getSignedUrl(r2Client, command, { expiresIn });
 }
 
+const CACHEABLE_BUCKET_SECONDS = 3600;
+const CACHEABLE_TTL_SECONDS = 2 * CACHEABLE_BUCKET_SECONDS;
+const CACHEABLE_MARGIN_SECONDS = 300;
+
+/**
+ * URL de lectura que se repite idéntica durante una hora: se firma con la hora
+ * redondeada hacia abajo y vence dos horas después. Así el navegador reconoce
+ * la imagen y la toma de su caché en vez de bajarla otra vez en cada visita
+ * (lo que más pesa con datos móviles). `maxAge` es cuánto puede guardarse la
+ * redirección a esa URL sin que llegue vencida.
+ */
+export async function getCacheableSignedReadUrl(
+  objectKey: string
+): Promise<{ url: string; maxAge: number }> {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const bucketStart = nowSeconds - (nowSeconds % CACHEABLE_BUCKET_SECONDS);
+  const command = new GetObjectCommand({
+    Bucket: R2_BUCKET_NAME,
+    Key: objectKey,
+  });
+  const url = await getSignedUrl(r2Client, command, {
+    expiresIn: CACHEABLE_TTL_SECONDS,
+    signingDate: new Date(bucketStart * 1000),
+  });
+  const maxAge = bucketStart + CACHEABLE_TTL_SECONDS - nowSeconds - CACHEABLE_MARGIN_SECONDS;
+  return { url, maxAge };
+}
+
 /**
  * PUT prefirmado que solo acepta exactamente `contentLength` bytes: el tamaño
  * entra en la firma, así que el navegador no puede subir más de lo reservado.

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 
 export interface LightboxPhoto {
@@ -31,6 +31,24 @@ interface LightboxProps {
   showDownload?: boolean;
 }
 
+/**
+ * Conexión lenta, ahorro de datos o celular con poca memoria. En esos casos el
+ * lightbox no adelanta originales de varios MB: compiten por la poca señal con
+ * lo que la persona sí está haciendo (por ejemplo, guardar una favorita).
+ */
+function isConstrainedDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const nav = navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+    deviceMemory?: number;
+  };
+  const conn = nav.connection;
+  if (conn?.saveData) return true;
+  if (conn?.effectiveType && /(^|-)(2g|3g)$/.test(conn.effectiveType)) return true;
+  if (typeof nav.deviceMemory === "number" && nav.deviceMemory <= 2) return true;
+  return false;
+}
+
 const slideVariants = {
   enter: (direction: number) => ({
     x: direction > 0 ? "100%" : "-100%",
@@ -57,7 +75,12 @@ export function Lightbox({
   const loadedIds = useRef(new Set<string>());
   const [, forceUpdate] = useReducer((x: number) => x + 1, 0);
   const touchStartX = useRef(0);
-  const photo = photos[index];
+  const [constrained] = useState(isConstrainedDevice);
+  // El original se pide solo si la persona se queda en la foto: al pasar
+  // rápido no se bajan originales que nadie alcanza a ver.
+  const [fullResId, setFullResId] = useState<string | null>(null);
+  const safeIndex = Math.min(index, photos.length - 1);
+  const photo = photos[safeIndex];
 
   function changeIndex(newIndex: number) {
     if (newIndex === index || newIndex < 0 || newIndex >= photos.length) return;
@@ -89,16 +112,31 @@ export function Lightbox({
     };
   }, []);
 
-  // Preload ±3 images for smooth navigation
+  const photoId = photo?.id;
   useEffect(() => {
-    for (const offset of [-1, 1, -2, 2, -3, 3]) {
-      const i = index + offset;
-      if (i >= 0 && i < photos.length) {
-        const img = new window.Image();
-        img.src = `/api/photo/${photos[i].id}/view`;
+    if (!photoId) return;
+    const timer = setTimeout(() => setFullResId(photoId), constrained ? 900 : 150);
+    return () => clearTimeout(timer);
+  }, [photoId, constrained]);
+
+  // Adelantar vecinas: miniaturas siempre (pesan poco); originales solo con
+  // buena conexión y nada más que la anterior y la siguiente.
+  const neighborKey = [-1, 1, -2, 2]
+    .map((offset) => photos[safeIndex + offset]?.id)
+    .filter(Boolean)
+    .join(",");
+  useEffect(() => {
+    if (!neighborKey) return;
+    const ids = neighborKey.split(",");
+    ids.forEach((id, i) => {
+      const thumb = new window.Image();
+      thumb.src = `/api/photo/${id}/thumbnail`;
+      if (!constrained && i < 2) {
+        const full = new window.Image();
+        full.src = `/api/photo/${id}/view`;
       }
-    }
-  }, [index, photos]);
+    });
+  }, [neighborKey, constrained]);
 
   function handleTouchStart(e: React.TouchEvent) {
     touchStartX.current = e.touches[0].clientX;
@@ -214,8 +252,10 @@ export function Lightbox({
                 draggable={false}
               />
               {/* Full-res — fade-in solo la primera vez; instantáneo en revisitas */}
+              {(fullResId === photo.id || loadedIds.current.has(photo.id)) && (
               <img
                 src={`/api/photo/${photo.id}/view`}
+                decoding="async"
                 alt={photo.filename}
                 className={`absolute max-h-full max-w-full select-none object-contain transition-opacity duration-500 ${
                   loadedIds.current.has(photo.id) ? "opacity-100" : "opacity-0"
@@ -226,6 +266,7 @@ export function Lightbox({
                 }}
                 draggable={false}
               />
+              )}
             </motion.div>
           </AnimatePresence>
 

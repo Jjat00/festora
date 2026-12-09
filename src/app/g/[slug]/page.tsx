@@ -64,9 +64,10 @@ export default async function GalleryPage({
     }
   }
 
+  const renderedAt = new Date();
   const isLocked =
     project.status === "LOCKED" ||
-    (project.selectionDeadline !== null && project.selectionDeadline < new Date());
+    (project.selectionDeadline !== null && project.selectionDeadline < renderedAt);
 
   const coverPhoto = project.photos.find(p => p.thumbnailKey === project.coverKey) || project.photos[0];
   const theme = toGalleryTheme(project.theme);
@@ -96,8 +97,11 @@ export default async function GalleryPage({
           <div className="absolute inset-0 z-0">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={`/api/photo/${coverPhoto.id}/view`}
+              // Va desenfocada y oscurecida: la miniatura basta y no obliga a
+              // bajar el original de varios MB antes de ver la galería
+              src={`/api/photo/${coverPhoto.id}/thumbnail`}
               alt="Portada de galería"
+              fetchPriority="high"
               className="h-full w-full object-cover"
             />
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
@@ -171,9 +175,11 @@ export default async function GalleryPage({
         )}
 
         <GalleryView
-          // Se vuelve a montar cuando un invitado sube fotos: la vista guarda las fotos en su estado
-          key={project.photos.length}
+          // Sin `key`: al refrescar tras una subida la vista incorpora las fotos
+          // nuevas sin remontarse, para no perder favoritas que se están guardando
           projectId={project.id}
+          slug={slug}
+          serverNow={renderedAt.getTime()}
           photos={project.photos.map((p) => ({
             id: p.id,
             thumbnailKey: p.thumbnailKey,
@@ -184,7 +190,6 @@ export default async function GalleryPage({
             category: p.llmCategory,
             compositeScore: p.compositeScore,
           }))}
-          totalSelected={project._count.selections}
           isLocked={isLocked}
         />
 
