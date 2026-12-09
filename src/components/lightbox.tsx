@@ -33,7 +33,7 @@ interface LightboxProps {
 
 /**
  * Conexión lenta, ahorro de datos o celular con poca memoria. En esos casos el
- * lightbox no adelanta originales de varios MB: compiten por la poca señal con
+ * lightbox no adelanta vistas previas lejanas: compiten por la poca señal con
  * lo que la persona sí está haciendo (por ejemplo, guardar una favorita).
  */
 function isConstrainedDevice(): boolean {
@@ -76,8 +76,9 @@ export function Lightbox({
   const [, forceUpdate] = useReducer((x: number) => x + 1, 0);
   const touchStartX = useRef(0);
   const [constrained] = useState(isConstrainedDevice);
-  // El original se pide solo si la persona se queda en la foto: al pasar
-  // rápido no se bajan originales que nadie alcanza a ver.
+  // La vista previa (/view, 1600 px; el original solo se descarga) se pide
+  // cuando la persona se queda en la foto: al pasar rápido no se bajan
+  // imágenes que nadie alcanza a ver.
   const [fullResId, setFullResId] = useState<string | null>(null);
   const safeIndex = Math.min(index, photos.length - 1);
   const photo = photos[safeIndex];
@@ -119,23 +120,26 @@ export function Lightbox({
     return () => clearTimeout(timer);
   }, [photoId, constrained]);
 
-  // Adelantar vecinas: miniaturas siempre (pesan poco); originales solo con
-  // buena conexión y nada más que la anterior y la siguiente.
+  // Adelantar vecinas: miniaturas de ±2 siempre (pesan poco) y vista previa de
+  // la anterior y la siguiente; en equipos limitados, solo de la siguiente (lo
+  // más probable al deslizar).
   const neighborKey = [-1, 1, -2, 2]
-    .map((offset) => photos[safeIndex + offset]?.id)
-    .filter(Boolean)
+    .flatMap((offset) => {
+      const id = photos[safeIndex + offset]?.id;
+      return id ? [`${offset}:${id}`] : [];
+    })
     .join(",");
   useEffect(() => {
     if (!neighborKey) return;
-    const ids = neighborKey.split(",");
-    ids.forEach((id, i) => {
+    for (const entry of neighborKey.split(",")) {
+      const [offset, id] = entry.split(":");
       const thumb = new window.Image();
       thumb.src = `/api/photo/${id}/thumbnail`;
-      if (!constrained && i < 2) {
-        const full = new window.Image();
-        full.src = `/api/photo/${id}/view`;
+      if (offset === "1" || (offset === "-1" && !constrained)) {
+        const preview = new window.Image();
+        preview.src = `/api/photo/${id}/view`;
       }
-    });
+    }
   }, [neighborKey, constrained]);
 
   function handleTouchStart(e: React.TouchEvent) {
@@ -251,7 +255,7 @@ export function Lightbox({
                 }`}
                 draggable={false}
               />
-              {/* Full-res — fade-in solo la primera vez; instantáneo en revisitas */}
+              {/* Vista previa — fade-in solo la primera vez; instantáneo en revisitas */}
               {(fullResId === photo.id || loadedIds.current.has(photo.id)) && (
               <img
                 src={`/api/photo/${photo.id}/view`}

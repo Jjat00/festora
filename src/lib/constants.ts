@@ -8,6 +8,9 @@ export const ALLOWED_IMAGE_TYPES = [
 ];
 export const MAX_CONCURRENT_UPLOADS = 6;
 export const THUMBNAIL_MAX_WIDTH = 800;
+// Vista previa que se muestra al ampliar una foto (lado mayor). El original
+// solo se descarga: pesa hasta 20 MB y no aporta nada en una pantalla.
+export const PREVIEW_MAX_SIZE = 1600;
 export const PIN_COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 days in seconds
 export const SLUG_LENGTH = 8;
 // Ojo: este numero se anuncia en el sitio publico (diccionarios de i18n,

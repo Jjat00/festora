@@ -38,6 +38,8 @@ export interface PresignedUrlResult {
   thumbnailKey: string;
   uploadUrl: string;
   thumbnailUploadUrl: string;
+  /** Null si la clave del original no permite derivar la de la vista previa */
+  previewUploadUrl: string | null;
 }
 
 export interface ConfirmUploadInput {

@@ -4,7 +4,8 @@ import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { generateUniqueSlug } from "@/lib/slug";
 import { hashPin } from "@/lib/pin";
-import { deleteObjects } from "@/lib/r2";
+import { deleteObjects, photoObjectKeys } from "@/lib/r2";
+import { lockProjectForDeletion } from "@/lib/preview";
 import type { CreateProjectInput, UpdateProjectInput } from "@/lib/types";
 import type { Prisma } from "@prisma/client";
 import { toGalleryTheme } from "@/lib/themes";
@@ -105,13 +106,19 @@ export async function deleteProject(projectId: string) {
   });
 
   const keysToDelete = [
-    ...photos.flatMap((p) => [p.objectKey, p.thumbnailKey].filter(Boolean) as string[]),
+    ...photos.flatMap(photoObjectKeys),
     ...staging.map((s) => s.stagingKey),
   ];
 
-  await prisma.project.delete({
-    where: { id: projectId, userId },
-  });
+  // Con el candado del proyecto: espera a que terminen las vistas previas que
+  // se estén generando, y las que empiecen después ya no encuentran las fotos.
+  await prisma.$transaction(
+    async (tx) => {
+      await lockProjectForDeletion(tx, projectId);
+      await tx.project.delete({ where: { id: projectId, userId } });
+    },
+    { maxWait: 10_000, timeout: 60_000 }
+  );
 
   if (keysToDelete.length > 0) {
     await deleteObjects(keysToDelete);

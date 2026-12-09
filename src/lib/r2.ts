@@ -5,6 +5,7 @@ import {
   DeleteObjectCommand,
   DeleteObjectsCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
@@ -123,8 +124,16 @@ export async function getObjectIfMatch(objectKey: string, etag: string): Promise
   }
 }
 
-export async function putObject(objectKey: string, body: Buffer, contentType: string): Promise<void> {
-  await r2Client.send(new PutObjectCommand({ Bucket: R2_BUCKET_NAME, Key: objectKey, Body: body, ContentType: contentType }));
+export async function putObject(
+  objectKey: string,
+  body: Buffer,
+  contentType: string,
+  abortSignal?: AbortSignal
+): Promise<void> {
+  await r2Client.send(
+    new PutObjectCommand({ Bucket: R2_BUCKET_NAME, Key: objectKey, Body: body, ContentType: contentType }),
+    { abortSignal }
+  );
 }
 
 /** Tamaño real del objeto en el bucket, o null si no existe. */
@@ -151,13 +160,15 @@ export async function deleteObject(objectKey: string): Promise<void> {
  * Como deleteObjects, pero devuelve las claves que R2 no pudo borrar
  * (DeleteObjects responde 200 aunque algunos objetos fallen).
  */
-export async function deleteObjectsReport(objectKeys: string[]): Promise<Set<string>> {
+export async function deleteObjectsReport(objectKeys: string[], abortSignal?: AbortSignal): Promise<Set<string>> {
   const failed = new Set<string>();
   for (let i = 0; i < objectKeys.length; i += 1000) {
     const batch = objectKeys.slice(i, i + 1000);
     try {
+      // Un aborto cuenta como fallo: quien llama lo trata como limpieza pendiente
       const res = await r2Client.send(
-        new DeleteObjectsCommand({ Bucket: R2_BUCKET_NAME, Delete: { Objects: batch.map((Key) => ({ Key })) } })
+        new DeleteObjectsCommand({ Bucket: R2_BUCKET_NAME, Delete: { Objects: batch.map((Key) => ({ Key })) } }),
+        { abortSignal }
       );
       for (const err of res.Errors ?? []) if (err.Key) failed.add(err.Key);
     } catch {
@@ -199,4 +210,60 @@ export function getThumbnailKey(
   photoId: string
 ): string {
   return `${userId}/${projectId}/thumbnails/${photoId}.webp`;
+}
+
+/**
+ * Clave de la vista previa (`previews/{id}.webp`), derivada de la del original
+ * para no necesitar columna nueva. Null si la clave no sigue el formato.
+ */
+export function getPreviewKey(objectKey: string): string | null {
+  const match = /^([^/]+)\/([^/]+)\/originals\/([^/]+?)(\.[^./]+)?$/.exec(objectKey);
+  return match ? `${match[1]}/${match[2]}/previews/${match[3]}.webp` : null;
+}
+
+/** Marca de que el original no se puede convertir: no se vuelve a intentar. */
+export function previewFailureKey(previewKey: string) {
+  return `${previewKey}.failed`;
+}
+
+/** El original y todo lo que se deriva de él: miniatura, vista previa y su marca de fallo. */
+export function photoObjectKeys(photo: { objectKey: string; thumbnailKey: string | null }): string[] {
+  const preview = getPreviewKey(photo.objectKey);
+  return [photo.objectKey, photo.thumbnailKey, preview, preview && previewFailureKey(preview)].filter(
+    (k): k is string => Boolean(k)
+  );
+}
+
+/** Descarga el objeto completo, o null si no existe. */
+export async function getObjectBuffer(objectKey: string, abortSignal?: AbortSignal): Promise<Buffer | null> {
+  try {
+    const res = await r2Client.send(new GetObjectCommand({ Bucket: R2_BUCKET_NAME, Key: objectKey }), {
+      abortSignal,
+    });
+    return res.Body ? Buffer.from(await res.Body.transformToByteArray()) : null;
+  } catch {
+    return null;
+  }
+}
+
+
+/** Una página (hasta 1000) de las claves bajo `prefix`. */
+export async function listObjectsPage(
+  prefix: string,
+  continuationToken?: string,
+  abortSignal?: AbortSignal
+): Promise<{ objects: { key: string; lastModified: Date | null }[]; next?: string }> {
+  const res = await r2Client.send(
+    new ListObjectsV2Command({
+      Bucket: R2_BUCKET_NAME,
+      Prefix: prefix,
+      ContinuationToken: continuationToken,
+      MaxKeys: 1000,
+    }),
+    { abortSignal }
+  );
+  return {
+    objects: (res.Contents ?? []).flatMap((o) => (o.Key ? [{ key: o.Key, lastModified: o.LastModified ?? null }] : [])),
+    next: res.IsTruncated ? res.NextContinuationToken : undefined,
+  };
 }

@@ -5,6 +5,7 @@ import {
   getPresignedUploadUrl,
   getObjectKey,
   getThumbnailKey,
+  getPreviewKey,
 } from "@/lib/r2";
 import {
   ALLOWED_IMAGE_TYPES,
@@ -99,12 +100,17 @@ export async function POST(req: NextRequest) {
         photoId
       );
 
-      const [uploadUrl, thumbnailUploadUrl] = await Promise.all([
+      // La vista previa la genera el navegador, igual que la miniatura; si no
+      // llega a subirse, /api/photo/[id]/view la genera la primera vez.
+      const previewKey = getPreviewKey(objectKey);
+
+      const [uploadUrl, thumbnailUploadUrl, previewUploadUrl] = await Promise.all([
         getPresignedUploadUrl(objectKey, file.contentType),
         getPresignedUploadUrl(thumbnailKey, "image/webp"),
+        previewKey ? getPresignedUploadUrl(previewKey, "image/webp") : null,
       ]);
 
-      return { objectKey, thumbnailKey, uploadUrl, thumbnailUploadUrl };
+      return { objectKey, thumbnailKey, uploadUrl, thumbnailUploadUrl, previewUploadUrl };
     })
   );
 

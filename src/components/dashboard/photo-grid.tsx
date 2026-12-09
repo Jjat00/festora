@@ -388,6 +388,9 @@ export function PhotoGrid({
     try {
       await deletePhoto(photoId);
       router.refresh();
+    } catch {
+      alert("No se pudo borrar la foto por completo. Inténtalo de nuevo.");
+      router.refresh();
     } finally {
       setDeleting(null);
     }
@@ -406,6 +409,9 @@ export function PhotoGrid({
     try {
       await deletePhotos(Array.from(selectedIds), projectId);
       cancelSelection();
+      router.refresh();
+    } catch {
+      alert("Algunas fotos no se pudieron borrar por completo. Inténtalo de nuevo.");
       router.refresh();
     } finally {
       setIsBulkDeleting(false);

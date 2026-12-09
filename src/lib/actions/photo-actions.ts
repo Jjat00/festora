@@ -2,7 +2,8 @@
 
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
-import { deleteObject, deleteObjects } from "@/lib/r2";
+import { deleteObjectsReport, photoObjectKeys } from "@/lib/r2";
+import { lockPhotosForDeletion } from "@/lib/preview";
 import { DEFAULT_STORAGE_LIMIT } from "@/lib/constants";
 import type { ConfirmUploadInput } from "@/lib/types";
 import { revalidatePath } from "next/cache";
@@ -84,6 +85,31 @@ export async function confirmUpload(
   return { photos };
 }
 
+/**
+ * Borra los archivos de las fotos en R2 y, solo de las que quedaron sin
+ * archivos, la fila. Si R2 no pudo borrar algo, la foto sigue en la lista y se
+ * puede volver a intentar: así nada queda en el bucket sin quién lo reclame.
+ * Todo ocurre con el candado de cada foto tomado, el mismo de la generación de
+ * vistas previas, así que ninguna se escribe a mitad del borrado.
+ * Devuelve cuántas fotos no se pudieron borrar del todo.
+ */
+async function removePhotos(photos: { id: string; objectKey: string; thumbnailKey: string | null }[]) {
+  return prisma.$transaction(
+    async (tx) => {
+      await lockPhotosForDeletion(tx, photos.map((p) => p.objectKey));
+      const failed = await deleteObjectsReport(photos.flatMap(photoObjectKeys));
+      const clean = photos.filter((p) => photoObjectKeys(p).every((k) => !failed.has(k)));
+      if (clean.length > 0) {
+        await tx.photo.deleteMany({ where: { id: { in: clean.map((p) => p.id) } } });
+      }
+      return photos.length - clean.length;
+    },
+    { maxWait: 10_000, timeout: 120_000 }
+  );
+}
+
+const PARTIAL_DELETE_ERROR = "No se pudieron borrar todos los archivos. Inténtalo de nuevo.";
+
 export async function deletePhoto(photoId: string) {
   const userId = await getAuthenticatedUserId();
 
@@ -93,15 +119,9 @@ export async function deletePhoto(photoId: string) {
   });
   if (!photo) throw new Error("Photo not found");
 
-  await prisma.photo.delete({ where: { id: photoId } });
-
-  // Delete from R2
-  await deleteObject(photo.objectKey);
-  if (photo.thumbnailKey) {
-    await deleteObject(photo.thumbnailKey);
-  }
-
+  const pending = await removePhotos([photo]);
   revalidatePath(`/projects/${photo.projectId}/photos`);
+  if (pending > 0) throw new Error(PARTIAL_DELETE_ERROR);
 }
 
 export async function deletePhotos(photoIds: string[], projectId: string) {
@@ -113,14 +133,9 @@ export async function deletePhotos(photoIds: string[], projectId: string) {
   });
   if (photos.length === 0) return;
 
-  await prisma.photo.deleteMany({ where: { id: { in: photos.map((p) => p.id) } } });
-
-  const keys = photos.flatMap((p) =>
-    p.thumbnailKey ? [p.objectKey, p.thumbnailKey] : [p.objectKey]
-  );
-  await deleteObjects(keys);
-
+  const pending = await removePhotos(photos);
   revalidatePath(`/projects/${projectId}/photos`);
+  if (pending > 0) throw new Error(PARTIAL_DELETE_ERROR);
 }
 
 export async function reorderPhotos(projectId: string, photoIds: string[]) {

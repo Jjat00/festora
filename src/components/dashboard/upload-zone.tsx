@@ -8,6 +8,7 @@ import {
   MAX_FILE_SIZE,
   MAX_CONCURRENT_UPLOADS,
   THUMBNAIL_MAX_WIDTH,
+  PREVIEW_MAX_SIZE,
 } from "@/lib/constants";
 
 interface StagedFile {
@@ -16,40 +17,54 @@ interface StagedFile {
   status: "staged" | "uploading" | "done" | "error";
 }
 
-async function generateThumbnail(file: File): Promise<Blob> {
+function loadImage(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      const canvas = document.createElement("canvas");
-      const scale = Math.min(1, THUMBNAIL_MAX_WIDTH / img.width);
-      canvas.width = img.width * scale;
-      canvas.height = img.height * scale;
-      const ctx = canvas.getContext("2d")!;
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      canvas.toBlob(
-        (blob) =>
-          blob
-            ? resolve(blob)
-            : reject(new Error("Failed to generate thumbnail")),
-        "image/webp",
-        0.8
-      );
+      URL.revokeObjectURL(url);
+      resolve(img);
     };
-    img.onerror = reject;
-    img.src = URL.createObjectURL(file);
+    img.onerror = (e) => {
+      URL.revokeObjectURL(url);
+      reject(e);
+    };
+    img.src = url;
   });
 }
 
-async function getImageDimensions(
-  file: File
-): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () =>
-      resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = reject;
-    img.src = URL.createObjectURL(file);
-  });
+/** Reduce la imagen para que su lado mayor (o su ancho) no pase de `max`. */
+function resizeToWebp(img: HTMLImageElement, max: number, longEdge: boolean): Promise<Blob> {
+  const reference = longEdge ? Math.max(img.width, img.height) : img.width;
+  const scale = Math.min(1, max / reference);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) =>
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error("Failed to resize image"))),
+      "image/webp",
+      0.8
+    )
+  );
+}
+
+/**
+ * Decodifica la foto una sola vez y saca de ahí la miniatura, la vista previa
+ * que se muestra al ampliar (el original solo se descarga) y las dimensiones.
+ */
+async function prepareImage(file: File) {
+  const img = await loadImage(file);
+  const thumbnail = await resizeToWebp(img, THUMBNAIL_MAX_WIDTH, false);
+  const preview = await resizeToWebp(img, PREVIEW_MAX_SIZE, true).catch(() => null);
+  return {
+    thumbnail,
+    preview,
+    dimensions: { width: img.naturalWidth, height: img.naturalHeight },
+  };
 }
 
 function isDuplicate(file: File, existing: StagedFile[]): boolean {
@@ -194,10 +209,7 @@ export function UploadZone({
       const urls = presignedUrls[index];
 
       try {
-        const [thumbnail, dimensions] = await Promise.all([
-          generateThumbnail(file),
-          getImageDimensions(file),
-        ]);
+        const { thumbnail, preview, dimensions } = await prepareImage(file);
 
         await Promise.all([
           fetch(urls.uploadUrl, {
@@ -210,6 +222,14 @@ export function UploadZone({
             body: thumbnail,
             headers: { "Content-Type": "image/webp" },
           }),
+          // Opcional: si falla, el servidor la genera la primera vez que se ve
+          preview && urls.previewUploadUrl
+            ? fetch(urls.previewUploadUrl, {
+                method: "PUT",
+                body: preview,
+                headers: { "Content-Type": "image/webp" },
+              }).catch(() => null)
+            : null,
         ]);
 
         confirmData.push({
