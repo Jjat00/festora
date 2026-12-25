@@ -182,7 +182,12 @@ export async function processEmbeddingBatch(): Promise<{
     where: { embeddingStatus: "PENDING" },
     select: { id: true, objectKey: true, thumbnailKey: true },
     take: CRON_BATCH_SIZE,
-    orderBy: { createdAt: "asc" }, // Más antiguas primero
+    // Las nunca intentadas primero y luego la de intento más antiguo: así una
+    // foto que siempre falla (p. ej. su archivo ya no existe) no acapara el lote.
+    orderBy: [
+      { embeddingUpdatedAt: { sort: "asc", nulls: "first" } },
+      { createdAt: "asc" },
+    ],
   });
 
   if (photos.length === 0) {
