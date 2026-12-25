@@ -2,9 +2,9 @@
 
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
-import { deleteObjectsReport, photoObjectKeys } from "@/lib/r2";
+import { deleteObjectsReport, getObjectSize, photoObjectKeys } from "@/lib/r2";
 import { lockPhotosForDeletion } from "@/lib/preview";
-import { DEFAULT_STORAGE_LIMIT } from "@/lib/constants";
+import { DEFAULT_STORAGE_LIMIT, MAX_FILE_SIZE } from "@/lib/constants";
 import type { ConfirmUploadInput } from "@/lib/types";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
@@ -18,9 +18,50 @@ async function getAuthenticatedUserId(): Promise<string> {
   return session.user.id;
 }
 
+const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const SIZE_CHECK_CONCURRENCY = 20;
+
+/**
+ * Las claves que confirma el navegador tienen que ser las que emitió presign
+ * para este usuario y proyecto, con la miniatura de la misma foto. Sin esto,
+ * una cuenta podía registrar como suya la foto de otro y leerla o borrarla.
+ */
+function assertOwnUploads(userId: string, projectId: string, uploads: ConfirmUploadInput[]) {
+  if (!Array.isArray(uploads)) throw new Error("Invalid upload");
+  const base = `${userId}/${projectId}/`;
+  const seen = new Set<string>();
+  for (const u of uploads) {
+    if (typeof u?.objectKey !== "string" || !u.objectKey.startsWith(`${base}originals/`)) {
+      throw new Error("Invalid upload");
+    }
+    const id = new RegExp(`^(${UUID})\\.[^/]+$`).exec(u.objectKey.slice(`${base}originals/`.length))?.[1];
+    if (!id || u.thumbnailKey !== `${base}thumbnails/${id}.webp` || seen.has(id)) {
+      throw new Error("Invalid upload");
+    }
+    if (!Number.isInteger(u.size) || u.size < 0 || u.size > MAX_FILE_SIZE) throw new Error("Invalid upload");
+    seen.add(id);
+  }
+}
+
+/** Tamaño medido en R2, para que la cuota no dependa de lo que diga el navegador. */
+async function withRealSizes(uploads: ConfirmUploadInput[]): Promise<ConfirmUploadInput[]> {
+  const measured: ConfirmUploadInput[] = [];
+  for (let i = 0; i < uploads.length; i += SIZE_CHECK_CONCURRENCY) {
+    measured.push(
+      ...(await Promise.all(
+        uploads.slice(i, i + SIZE_CHECK_CONCURRENCY).map(async (u) => ({
+          ...u,
+          size: (await getObjectSize(u.objectKey)) ?? u.size,
+        }))
+      ))
+    );
+  }
+  return measured;
+}
+
 export async function confirmUpload(
   projectId: string,
-  uploads: ConfirmUploadInput[]
+  input: ConfirmUploadInput[]
 ) {
   const userId = await getAuthenticatedUserId();
 
@@ -30,6 +71,9 @@ export async function confirmUpload(
     select: { id: true },
   });
   if (!project) throw new Error("Project not found");
+
+  assertOwnUploads(userId, projectId, input);
+  const uploads = await withRealSizes(input);
 
   // Comprobar cuota e insertar bajo el mismo lock que las subidas de invitados:
   // así dos confirmaciones simultáneas no pueden pasarse juntas del límite.
@@ -46,6 +90,13 @@ export async function confirmUpload(
     if (currentUsage + uploadSize > storageLimit) {
       throw new Error("STORAGE_LIMIT_EXCEEDED");
     }
+
+    // Una clave ya registrada no se registra dos veces: borrar una copia
+    // dejaría a la otra sin archivo
+    const repeated = await tx.photo.count({
+      where: { projectId, objectKey: { in: uploads.map((u) => u.objectKey) } },
+    });
+    if (repeated > 0) throw new Error("Invalid upload");
 
     // Get current max order
     const lastPhoto = await tx.photo.findFirst({
@@ -151,7 +202,7 @@ export async function reorderPhotos(projectId: string, photoIds: string[]) {
   await prisma.$transaction(
     photoIds.map((id, index) =>
       prisma.photo.update({
-        where: { id },
+        where: { id, projectId },
         data: { order: index },
       })
     )

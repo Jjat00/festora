@@ -87,7 +87,7 @@ export async function POST(req: NextRequest) {
   const presignedUrls = await Promise.all(
     files.map(async (file) => {
       const photoId = crypto.randomUUID();
-      const ext = file.filename.split(".").pop() || "jpg";
+      const ext = /\.([a-z0-9]{1,5})$/i.exec(file.filename)?.[1] ?? "jpg";
       const objectKey = getObjectKey(
         session.user!.id!,
         projectId,
