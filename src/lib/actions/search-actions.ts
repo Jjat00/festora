@@ -22,9 +22,82 @@ export interface GallerySearchResult extends SearchResult {
 const MIN_SIMILARITY = 0.3;
 const MAX_QUERY_LENGTH = 200;
 
+/** Columnas de cada búsqueda; `p` es "Photo". */
+const PROJECT_COLUMNS = `p.id, p."thumbnailKey", p."originalFilename", p.width, p.height,
+  p."llmCategory", p."compositeScore"`;
+const GALLERY_COLUMNS = `${PROJECT_COLUMNS},
+  EXISTS (SELECT 1 FROM "Selection" s WHERE s."photoId" = p.id) AS selected`;
+
+/** Busca por cosine similarity en pgvector. Lanza si Gemini no responde. */
+async function searchByEmbedding<T extends SearchResult>(
+  columns: string,
+  projectId: string,
+  query: string,
+  limit: number,
+): Promise<T[]> {
+  const queryEmbedding = await generateQueryEmbedding(query);
+  const results = await prisma.$queryRawUnsafe<T[]>(
+    `SELECT ${columns}, 1 - (p.embedding <=> $1::vector) AS similarity
+    FROM "Photo" p
+    WHERE p."projectId" = $2
+      AND p.embedding IS NOT NULL
+      AND p."embeddingStatus" = 'DONE'
+    ORDER BY p.embedding <=> $1::vector
+    LIMIT $3`,
+    `[${queryEmbedding.join(",")}]`,
+    projectId,
+    limit,
+  );
+  return results.filter((r) => r.similarity >= MIN_SIMILARITY);
+}
+
+/**
+ * Respaldo sin IA: busca las palabras en las descripciones ya guardadas.
+ * Basta con que coincida una palabra; las que más coinciden salen primero.
+ */
+async function searchByDescription<T extends SearchResult>(
+  columns: string,
+  projectId: string,
+  query: string,
+  limit: number,
+): Promise<T[]> {
+  return prisma.$queryRawUnsafe<T[]>(
+    `SELECT ${columns},
+      ts_rank(to_tsvector('spanish', p."embeddingDescription"), q.words)::float8 AS similarity
+    FROM "Photo" p,
+      (SELECT replace(plainto_tsquery('spanish', $1)::text, '&', '|')::tsquery AS words) q
+    WHERE p."projectId" = $2
+      AND to_tsvector('spanish', p."embeddingDescription") @@ q.words
+    ORDER BY similarity DESC, p.id
+    LIMIT $3`,
+    query,
+    projectId,
+    limit,
+  );
+}
+
+async function searchPhotos<T extends SearchResult>(
+  columns: string,
+  projectId: string,
+  query: string,
+  limit: number,
+): Promise<T[]> {
+  const trimmed = query.trim();
+  if (!trimmed || trimmed.length > MAX_QUERY_LENGTH) return [];
+
+  try {
+    return await searchByEmbedding<T>(columns, projectId, trimmed, limit);
+  } catch (err) {
+    console.error("[search] Falló la búsqueda por embeddings, se usa el respaldo por texto:", err);
+    const results = await searchByDescription<T>(columns, projectId, trimmed, limit);
+    // Sin coincidencias no se sabe si las hay: que la interfaz muestre el fallo, no "0 resultados"
+    if (results.length === 0) throw err;
+    return results;
+  }
+}
+
 /**
  * Búsqueda semántica de fotos para el fotógrafo (autenticado).
- * Genera un embedding del query y busca por cosine similarity en pgvector.
  */
 export async function searchProjectPhotos(
   projectId: string,
@@ -41,34 +114,7 @@ export async function searchProjectPhotos(
   });
   if (!project) throw new Error("Project not found");
 
-  const trimmed = query.trim();
-  if (!trimmed || trimmed.length > MAX_QUERY_LENGTH) return [];
-
-  const queryEmbedding = await generateQueryEmbedding(trimmed);
-  const vectorStr = `[${queryEmbedding.join(",")}]`;
-
-  const results = await prisma.$queryRawUnsafe<SearchResult[]>(
-    `SELECT
-      id,
-      "thumbnailKey",
-      "originalFilename",
-      width,
-      height,
-      "llmCategory",
-      "compositeScore",
-      1 - (embedding <=> $1::vector) AS similarity
-    FROM "Photo"
-    WHERE "projectId" = $2
-      AND embedding IS NOT NULL
-      AND "embeddingStatus" = 'DONE'
-    ORDER BY embedding <=> $1::vector
-    LIMIT $3`,
-    vectorStr,
-    projectId,
-    limit,
-  );
-
-  return results.filter((r) => r.similarity >= MIN_SIMILARITY);
+  return searchPhotos<SearchResult>(PROJECT_COLUMNS, projectId, query, limit);
 }
 
 /**
@@ -80,34 +126,5 @@ export async function searchGalleryPhotos(
   query: string,
   limit: number = 20,
 ): Promise<GallerySearchResult[]> {
-  const trimmed = query.trim();
-  if (!trimmed || trimmed.length > MAX_QUERY_LENGTH) return [];
-
-  const queryEmbedding = await generateQueryEmbedding(trimmed);
-  const vectorStr = `[${queryEmbedding.join(",")}]`;
-
-  const results = await prisma.$queryRawUnsafe<GallerySearchResult[]>(
-    `SELECT
-      p.id,
-      p."thumbnailKey",
-      p."originalFilename",
-      p.width,
-      p.height,
-      p."llmCategory",
-      p."compositeScore",
-      1 - (p.embedding <=> $1::vector) AS similarity,
-      CASE WHEN s.id IS NOT NULL THEN true ELSE false END AS selected
-    FROM "Photo" p
-    LEFT JOIN "Selection" s ON s."photoId" = p.id
-    WHERE p."projectId" = $2
-      AND p.embedding IS NOT NULL
-      AND p."embeddingStatus" = 'DONE'
-    ORDER BY p.embedding <=> $1::vector
-    LIMIT $3`,
-    vectorStr,
-    projectId,
-    limit,
-  );
-
-  return results.filter((r) => r.similarity >= MIN_SIMILARITY);
+  return searchPhotos<GallerySearchResult>(GALLERY_COLUMNS, projectId, query, limit);
 }
