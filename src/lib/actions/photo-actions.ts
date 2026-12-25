@@ -73,12 +73,26 @@ export async function confirmUpload(
   if (!project) throw new Error("Project not found");
 
   assertOwnUploads(userId, projectId, input);
-  const uploads = await withRealSizes(input);
+  const measured = await withRealSizes(input);
 
   // Comprobar cuota e insertar bajo el mismo lock que las subidas de invitados:
   // así dos confirmaciones simultáneas no pueden pasarse juntas del límite.
   const photos = await prisma.$transaction(async (tx) => {
     await lockOwner(tx, userId);
+    // Una clave ya registrada no se registra dos veces: borrar una copia
+    // dejaría a la otra sin archivo. Se omite en vez de fallar para que el
+    // navegador pueda repetir la confirmación si se le cortó la respuesta.
+    const registered = new Set(
+      (
+        await tx.photo.findMany({
+          where: { projectId, objectKey: { in: measured.map((u) => u.objectKey) } },
+          select: { objectKey: true },
+        })
+      ).map((p) => p.objectKey)
+    );
+    const uploads = measured.filter((u) => !registered.has(u.objectKey));
+    if (uploads.length === 0) return [];
+
     const user = await tx.user.findUnique({
       where: { id: userId },
       select: { storageLimit: true },
@@ -90,13 +104,6 @@ export async function confirmUpload(
     if (currentUsage + uploadSize > storageLimit) {
       throw new Error("STORAGE_LIMIT_EXCEEDED");
     }
-
-    // Una clave ya registrada no se registra dos veces: borrar una copia
-    // dejaría a la otra sin archivo
-    const repeated = await tx.photo.count({
-      where: { projectId, objectKey: { in: uploads.map((u) => u.objectKey) } },
-    });
-    if (repeated > 0) throw new Error("Invalid upload");
 
     // Get current max order
     const lastPhoto = await tx.photo.findFirst({
