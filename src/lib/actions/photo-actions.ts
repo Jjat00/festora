@@ -8,8 +8,8 @@ import { DEFAULT_STORAGE_LIMIT } from "@/lib/constants";
 import type { ConfirmUploadInput } from "@/lib/types";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
-import { dispatchPhotoAnalysis, generateAlbumSuggestions } from "@/lib/actions/ai-actions";
-import { dispatchEmbeddingGeneration } from "@/lib/actions/embedding-actions";
+import { dispatchPhotoAnalysis, generateAlbumSuggestions } from "@/lib/ai/photo-analysis";
+import { dispatchEmbeddingGeneration } from "@/lib/ai/embedding-jobs";
 import { lockOwner, ownerUsage } from "@/lib/guest-upload";
 
 async function getAuthenticatedUserId(): Promise<string> {

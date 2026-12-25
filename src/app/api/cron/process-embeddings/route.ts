@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { processEmbeddingBatch } from "@/lib/actions/embedding-actions";
+import { processEmbeddingBatch } from "@/lib/ai/embedding-jobs";
 import { cleanupExpiredGuestUploads } from "@/lib/guest-upload";
 
 /**
@@ -9,7 +9,7 @@ import { cleanupExpiredGuestUploads } from "@/lib/guest-upload";
  */
 export async function GET(request: Request) {
   const authHeader = request.headers.get("authorization");
-  if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

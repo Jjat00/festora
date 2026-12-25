@@ -41,7 +41,7 @@ Festora is a photographer gallery SaaS. Photographers create projects, upload ph
 
 **Gallery themes**: `Project.theme` (`src/lib/themes.ts`) restyles the public gallery and its PIN page by redefining the colour tokens under `[data-theme="..."]` in `globals.css`, so gallery components stay theme-agnostic. `salvia` adds its own hero (`src/components/gallery/themes/`) with assets in `public/themes/salvia/`.
 
-**PIN protection**: PINs are bcrypt-hashed in the DB. On verify, a JWT is issued and stored as an HttpOnly cookie (7-day expiry). Subsequent gallery visits validate the cookie without hitting the DB.
+**PIN protection**: PINs are bcrypt-hashed in the DB. On verify, a JWT is issued and stored as an HttpOnly cookie (7-day expiry). Subsequent gallery visits validate the cookie without hitting the DB. The JWT carries a fingerprint of the PIN hash, so changing the PIN revokes earlier access. Every path to a photo (`/api/photo/[id]/*`, search, progress) must go through `canViewPhotos`/`canAccessProject` in `src/lib/selection.ts`; checking the PIN only in the page is not enough.
 
 ### Storage Layout (R2)
 
@@ -93,6 +93,8 @@ src/app/
 Marketing pages are thin: they build metadata with `buildMetadata()`, emit their `@graph`, and render a shared component from `src/components/marketing/`.
 
 ### Server Actions
+
+Every export of a `"use server"` file is a public endpoint: it must check session/ownership/PIN itself. Internal jobs without checks live in `src/lib/ai/` (`embedding-jobs.ts`, `photo-analysis.ts`), never in `src/lib/actions/`.
 
 All data mutations go through Server Actions in `src/lib/actions/`:
 - `project-actions.ts`: createProject, updateProject, deleteProject, lockProject, getProject, getUserProjects
