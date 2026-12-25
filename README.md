@@ -25,7 +25,7 @@ Festora incluye **inteligencia artificial integrada** para mejorar el flujo de t
 | **Sugerencias de álbum**                 | A partir de las categorías detectadas, la IA genera nombres creativos para álbumes y propone una selección "highlights" (mejores fotos del proyecto).                                                                    |
 | **Orden inteligente en la galería**      | Cuando el cliente marca favoritas, un botón le ofrece reordenar la galería según sus preferencias (tags, categorías, emociones y calidad) para mostrar primero las fotos más afines.                                          |
 | **Frase de portada**                     | Generación de una frase poética para la portada de la galería según el tipo de proyecto (boda, XV años, retrato, etc.) y una idea opcional del fotógrafo.                                                                |
-| **Búsqueda semántica de fotos**          | Búsqueda por texto natural ("novia bailando", "decoración de mesa") usando embeddings multimodales de **Gemini Embedding 2** (texto + imagen) y **pgvector**. Cada foto se describe primero con `gemini-3.1-flash-lite-preview` y la descripción y la imagen forman el embedding. Se genera solo en background al subir fotos (ver [Embeddings en background](#embeddings-en-background)). Disponible para fotógrafo (dashboard) y cliente (galería). |
+| **Búsqueda semántica de fotos**          | Búsqueda por texto natural ("novia bailando", "decoración de mesa") usando embeddings multimodales de **Gemini Embedding 2** (texto + imagen) y **pgvector**. Cada foto se describe primero con `gemini-3.1-flash-lite` y la descripción y la imagen forman el embedding. Se genera solo en background al subir fotos (ver [Embeddings en background](#embeddings-en-background)). Disponible para fotógrafo (dashboard) y cliente (galería). |
 
 La IA se ejecuta en la app con **Vercel AI SDK** y modelos multimodales (OpenAI, Google). Opcionalmente puedes usar el microservicio **festora-vision-api** para análisis técnico adicional (blur, calidad BRISQUE/NIMA, emociones con DeepFace). Ver [Análisis con IA](#análisis-con-ia) más abajo.
 
@@ -140,7 +140,7 @@ Variables de entorno para la IA integrada (en el `.env` de este proyecto):
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
 | `OPENAI_API_KEY`               | API key de OpenAI (para gpt-4o / gpt-4o-mini)                                                                    |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | API key de Google (para Gemini)                                                                                  |
-| `AI_MODEL`                     | Modelo a usar: `gemini-3.1-flash-lite-preview`, `gpt-4o-mini`, `gpt-4o`, `gemini-2.0-flash`, `gemini-2.0-flash-lite` (por defecto: `gemini-3.1-flash-lite-preview`) |
+| `AI_MODEL`                     | Modelo a usar: `gemini-3.1-flash-lite`, `gpt-4o-mini`, `gpt-4o`, `gemini-2.0-flash`, `gemini-2.0-flash-lite` (por defecto: `gemini-3.1-flash-lite`) |
 
 ### Embeddings en background
 

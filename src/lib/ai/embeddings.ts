@@ -2,7 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 
 const ai = new GoogleGenAI({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY });
 
-const MODEL = "gemini-embedding-2-preview";
+const MODEL = "gemini-embedding-2";
 const DIMENSIONS = 768;
 
 /** L2-normalize un vector (obligatorio para dimensiones < 3072). */
@@ -33,7 +33,6 @@ export async function generatePhotoEmbedding(
       },
     ],
     config: {
-      taskType: "RETRIEVAL_DOCUMENT",
       outputDimensionality: DIMENSIONS,
     },
   });
@@ -46,7 +45,7 @@ export async function generatePhotoEmbedding(
 
 /**
  * Genera un embedding de texto para búsqueda.
- * Usa RETRIEVAL_QUERY para optimizar la búsqueda contra documentos indexados.
+ * Sin taskType: gemini-embedding-2 no lo admite.
  */
 export async function generateQueryEmbedding(
   query: string,
@@ -55,7 +54,6 @@ export async function generateQueryEmbedding(
     model: MODEL,
     contents: query,
     config: {
-      taskType: "RETRIEVAL_QUERY",
       outputDimensionality: DIMENSIONS,
     },
   });
