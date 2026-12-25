@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef, useEffect, startTransition } from "react";
 import { useRouter } from "next/navigation";
 import { confirmUpload } from "@/lib/actions/photo-actions";
+import type { ConfirmUploadInput, PresignedUrlResult } from "@/lib/types";
 import {
   ALLOWED_IMAGE_TYPES,
   MAX_FILE_SIZE,
@@ -15,6 +16,78 @@ interface StagedFile {
   file: File;
   previewUrl: string;
   status: "staged" | "uploading" | "done" | "error";
+  /** Ya está en R2 pero falló el registro: al reintentar solo se registra */
+  uploaded?: ConfirmUploadInput;
+  /** El navegador no pudo abrir la imagen: reintentar no sirve */
+  unreadable?: boolean;
+}
+
+const UPLOAD_CHUNK = 24;
+const RETRY_DELAYS_MS = [1000, 3000];
+
+class UnreadableImage extends Error {}
+
+/** Reintenta ante fallos pasajeros (mala señal, errores del almacenamiento). */
+async function withRetry<T>(task: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await task();
+    } catch (err) {
+      if (attempt >= RETRY_DELAYS_MS.length) throw err;
+      await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
+async function putFile(url: string, body: Blob, contentType: string) {
+  const res = await fetch(url, { method: "PUT", body, headers: { "Content-Type": contentType } });
+  // fetch no falla con un 403 o un 500: sin esto la foto se registraba sin archivo
+  if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
+}
+
+async function requestUploadUrls(
+  projectId: string,
+  files: File[]
+): Promise<{ urls: PresignedUrlResult[] } | { limitError: string }> {
+  const res = await fetch("/api/upload/presign", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      projectId,
+      files: files.map((f) => ({ filename: f.name, contentType: f.type, size: f.size })),
+    }),
+  });
+  if (res.ok) return { urls: (await res.json()).presignedUrls };
+  const data = await res.json().catch(() => null);
+  if (data?.error === "STORAGE_LIMIT_EXCEEDED") {
+    return {
+      limitError: `Almacenamiento insuficiente. Usados: ${formatBytes(data.used)}, límite: ${formatBytes(data.limit)}`,
+    };
+  }
+  throw new Error(`Presign failed: ${res.status}`);
+}
+
+/** Sube el original y sus versiones reducidas; solo termina bien si R2 los aceptó. */
+async function uploadPhoto(file: File, urls: PresignedUrlResult): Promise<ConfirmUploadInput> {
+  const { thumbnail, preview, dimensions } = await prepareImage(file).catch(() => {
+    throw new UnreadableImage();
+  });
+  await Promise.all([
+    withRetry(() => putFile(urls.uploadUrl, file, file.type)),
+    withRetry(() => putFile(urls.thumbnailUploadUrl, thumbnail, "image/webp")),
+    // Opcional: si falla, el servidor la genera la primera vez que se ve
+    preview && urls.previewUploadUrl
+      ? putFile(urls.previewUploadUrl, preview, "image/webp").catch(() => null)
+      : null,
+  ]);
+  return {
+    objectKey: urls.objectKey,
+    thumbnailKey: urls.thumbnailKey,
+    originalFilename: file.name,
+    width: dimensions.width,
+    height: dimensions.height,
+    size: file.size,
+  };
 }
 
 function loadImage(file: File): Promise<HTMLImageElement> {
@@ -99,7 +172,10 @@ export function UploadZone({
   const inputRef = useRef<HTMLInputElement>(null);
   const dragCounter = useRef(0);
 
-  const stagedSize = stagedFiles.reduce((sum, s) => sum + s.file.size, 0);
+  // Las ya guardadas cuentan en storageUsed, que se refresca con cada tanda
+  const stagedSize = stagedFiles.reduce((sum, s) => sum + (s.status === "done" ? 0 : s.file.size), 0);
+  const failedCount = stagedFiles.filter((s) => s.status === "error").length;
+  const unreadableCount = stagedFiles.filter((s) => s.unreadable).length;
   const wouldExceed = storageUsed + stagedSize > storageLimit;
   const availableSpace = storageLimit - storageUsed;
 
@@ -158,121 +234,65 @@ export function UploadZone({
 
     setIsUploading(true);
     setUploadedCount(0);
-
+    setStorageError(null);
     setStagedFiles((prev) =>
-      prev.map((s) => ({ ...s, status: "uploading" as const }))
+      prev.map((s) => ({ ...s, status: "uploading" as const, unreadable: false }))
     );
 
-    const validFiles = stagedFiles.map((s) => s.file);
+    const update = (file: File, patch: Partial<StagedFile>) =>
+      setStagedFiles((prev) => prev.map((s) => (s.file === file ? { ...s, ...patch } : s)));
 
-    // Get presigned URLs
-    const res = await fetch("/api/upload/presign", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        projectId,
-        files: validFiles.map((f) => ({
-          filename: f.name,
-          contentType: f.type,
-          size: f.size,
-        })),
-      }),
-    });
-
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => null);
-      if (errorData?.error === "STORAGE_LIMIT_EXCEEDED") {
-        setStorageError(
-          `Almacenamiento insuficiente. Usados: ${formatBytes(errorData.used)}, límite: ${formatBytes(errorData.limit)}`
-        );
-      }
-      setStagedFiles((prev) =>
-        prev.map((s) => ({ ...s, status: "error" as const }))
-      );
-      setIsUploading(false);
-      return;
-    }
-
-    const { presignedUrls } = await res.json();
-
-    const confirmData: {
-      objectKey: string;
-      thumbnailKey: string;
-      originalFilename: string;
-      width?: number;
-      height?: number;
-      size: number;
-    }[] = [];
-
-    const uploadFile = async (index: number) => {
-      const file = validFiles[index];
-      const urls = presignedUrls[index];
+    // Por tandas: cada una pide sus URLs (vencen en una hora) justo antes de
+    // usarlas y se registra al terminar, así un álbum grande con internet lento
+    // no llega con URLs vencidas ni pierde lo ya subido si se cierra la pestaña.
+    let outOfSpace = false;
+    for (let i = 0; i < stagedFiles.length; i += UPLOAD_CHUNK) {
+      const chunk = stagedFiles.slice(i, i + UPLOAD_CHUNK);
+      // Las que ya están en R2 y solo faltó registrar no se vuelven a subir
+      const uploaded = new Map<File, ConfirmUploadInput>();
+      for (const s of chunk) if (s.uploaded) uploaded.set(s.file, s.uploaded);
 
       try {
-        const { thumbnail, preview, dimensions } = await prepareImage(file);
+        const pending = chunk.filter((s) => !s.uploaded).map((s) => s.file);
+        if (pending.length > 0 && !outOfSpace) {
+          const res = await withRetry(() => requestUploadUrls(projectId, pending));
+          if ("limitError" in res) {
+            outOfSpace = true;
+            setStorageError(res.limitError);
+          } else {
+            for (let k = 0; k < pending.length; k += MAX_CONCURRENT_UPLOADS) {
+              await Promise.all(
+                pending.slice(k, k + MAX_CONCURRENT_UPLOADS).map(async (file, offset) => {
+                  try {
+                    uploaded.set(file, await uploadPhoto(file, res.urls[k + offset]));
+                  } catch (err) {
+                    update(file, { status: "error", unreadable: err instanceof UnreadableImage });
+                  }
+                  setUploadedCount((c) => c + 1);
+                })
+              );
+            }
+          }
+        }
 
-        await Promise.all([
-          fetch(urls.uploadUrl, {
-            method: "PUT",
-            body: file,
-            headers: { "Content-Type": file.type },
-          }),
-          fetch(urls.thumbnailUploadUrl, {
-            method: "PUT",
-            body: thumbnail,
-            headers: { "Content-Type": "image/webp" },
-          }),
-          // Opcional: si falla, el servidor la genera la primera vez que se ve
-          preview && urls.previewUploadUrl
-            ? fetch(urls.previewUploadUrl, {
-                method: "PUT",
-                body: preview,
-                headers: { "Content-Type": "image/webp" },
-              }).catch(() => null)
-            : null,
-        ]);
-
-        confirmData.push({
-          objectKey: urls.objectKey,
-          thumbnailKey: urls.thumbnailKey,
-          originalFilename: file.name,
-          width: dimensions.width,
-          height: dimensions.height,
-          size: file.size,
-        });
-
-        setStagedFiles((prev) =>
-          prev.map((s, i) =>
-            i === index ? { ...s, status: "done" as const } : s
-          )
-        );
-        setUploadedCount((c) => c + 1);
-      } catch {
-        setStagedFiles((prev) =>
-          prev.map((s, i) =>
-            i === index ? { ...s, status: "error" as const } : s
-          )
-        );
-        setUploadedCount((c) => c + 1);
+        if (uploaded.size > 0) {
+          // Repetirlo es seguro: el servidor ignora las que ya registró
+          await withRetry(() => confirmUpload(projectId, [...uploaded.values()]));
+        }
+        for (const s of chunk) {
+          update(s.file, uploaded.has(s.file) ? { status: "done", uploaded: undefined } : { status: "error" });
+        }
+      } catch (err) {
+        console.error("[upload]", err);
+        for (const s of chunk) update(s.file, { status: "error", uploaded: uploaded.get(s.file) });
       }
-    };
-
-    // Process in batches
-    for (let i = 0; i < validFiles.length; i += MAX_CONCURRENT_UPLOADS) {
-      const batch = validFiles
-        .slice(i, i + MAX_CONCURRENT_UPLOADS)
-        .map((_, batchIdx) => uploadFile(i + batchIdx));
-      await Promise.all(batch);
     }
 
-    // Confirm uploads in DB
-    if (confirmData.length > 0) {
-      await confirmUpload(projectId, confirmData);
-    }
-
-    // Cleanup
-    stagedFiles.forEach((s) => URL.revokeObjectURL(s.previewUrl));
-    setStagedFiles([]);
+    // Solo se quitan las que quedaron guardadas; las demás esperan un reintento
+    setStagedFiles((prev) => {
+      prev.forEach((s) => s.status === "done" && URL.revokeObjectURL(s.previewUrl));
+      return prev.filter((s) => s.status !== "done");
+    });
     setIsUploading(false);
     setUploadedCount(0);
     router.refresh();
@@ -361,6 +381,16 @@ export function UploadZone({
         </div>
       )}
 
+      {/* Fotos que no se guardaron */}
+      {!isUploading && failedCount > 0 && (
+        <div role="alert" className="mb-3 rounded-lg border border-red-500/50 bg-red-500/10 px-3 py-2 text-sm text-red-500">
+          {failedCount === 1 ? "1 foto no se guardó." : `${failedCount} fotos no se guardaron.`}{" "}
+          {failedCount > unreadableCount && "Siguen aquí abajo para que las reintentes. "}
+          {unreadableCount > 0 &&
+            `${unreadableCount === 1 ? "Una no se pudo" : `${unreadableCount} no se pudieron`} abrir en este navegador: si es HEIC, conviértela a JPG o súbela desde Safari.`}
+        </div>
+      )}
+
       {/* Drop zone */}
       <button
         type="button"
@@ -416,7 +446,7 @@ export function UploadZone({
                 className="rounded-lg bg-foreground px-4 py-2 text-sm font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
                 disabled={stagedFiles.length === 0 || wouldExceed}
               >
-                Subir fotos
+                {failedCount > 0 ? "Reintentar" : "Subir fotos"}
               </button>
             )}
           </div>
@@ -451,7 +481,9 @@ export function UploadZone({
                   <button
                     type="button"
                     onClick={() => removeFile(index)}
-                    className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-xs text-white opacity-0 transition-opacity group-hover:opacity-100"
+                    className={`absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-xs text-white transition-opacity group-hover:opacity-100 ${
+                      staged.status === "error" ? "z-10" : "opacity-0"
+                    }`}
                   >
                     ×
                   </button>
