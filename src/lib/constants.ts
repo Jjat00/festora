@@ -12,6 +12,9 @@ export const THUMBNAIL_MAX_WIDTH = 800;
 // solo se descarga: pesa hasta 20 MB y no aporta nada en una pantalla.
 export const PREVIEW_MAX_SIZE = 1600;
 export const PIN_COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 days in seconds
+// PIN fallidos por galería e IP. Holgado: en una boda muchos invitados comparten la misma red
+export const PIN_FAILURES_LIMIT = 20;
+export const PIN_FAILURES_WINDOW_MS = 10 * 60 * 1000;
 export const SLUG_LENGTH = 8;
 // Ojo: este numero se anuncia en el sitio publico (diccionarios de i18n,
 // /llms.txt y /pricing.md). Si cambia, hay que cambiarlo tambien alli.

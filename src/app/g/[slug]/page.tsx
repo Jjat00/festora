@@ -59,7 +59,7 @@ export default async function GalleryPage({
   if (project.pin) {
     const cookieStore = await cookies();
     const pinCookie = cookieStore.get(`festora_pin_${slug}`);
-    if (!pinCookie || !(await verifyPinToken(pinCookie.value, slug))) {
+    if (!pinCookie || !(await verifyPinToken(pinCookie.value, slug, project.pin))) {
       redirect(`/g/${slug}/pin`);
     }
   }

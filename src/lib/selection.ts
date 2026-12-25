@@ -14,9 +14,29 @@ export async function canAccessGallery(project: GalleryProject): Promise<boolean
   if (!project.pin) return true;
   const cookieStore = await cookies();
   const pinCookie = cookieStore.get(`festora_pin_${project.slug}`);
-  if (pinCookie && (await verifyPinToken(pinCookie.value, project.slug))) return true;
+  if (pinCookie && (await verifyPinToken(pinCookie.value, project.slug, project.pin))) return true;
   const session = await auth();
   return session?.user?.id === project.userId;
+}
+
+/**
+ * Acceso a las fotos de un proyecto: el dueño siempre; los demás, solo si la
+ * galería no está archivada y pasaron el PIN (si lo hay).
+ */
+export async function canViewPhotos(project: GalleryProject & { status: string }): Promise<boolean> {
+  if (project.status !== "ARCHIVED") return canAccessGallery(project);
+  const session = await auth();
+  return session?.user?.id === project.userId;
+}
+
+/** Igual, para las Server Actions de la galería, que solo reciben el id del proyecto. */
+export async function canAccessProject(projectId: string): Promise<boolean> {
+  if (typeof projectId !== "string") return false;
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: { slug: true, pin: true, userId: true, status: true },
+  });
+  return project !== null && canViewPhotos(project);
 }
 
 export function selectionsLocked(project: {

@@ -28,7 +28,7 @@ export async function GET(
   if (project.pin) {
     const cookieStore = await cookies();
     const pinCookie = cookieStore.get(`festora_pin_${slug}`);
-    if (!pinCookie || !(await verifyPinToken(pinCookie.value, slug))) {
+    if (!pinCookie || !(await verifyPinToken(pinCookie.value, slug, project.pin))) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
   }
