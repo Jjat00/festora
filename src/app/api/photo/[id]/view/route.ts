@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { canViewPhotos } from "@/lib/selection";
 import { getCacheableSignedReadUrl } from "@/lib/r2";
 import { ensurePreview } from "@/lib/preview";
 
@@ -21,10 +22,17 @@ export async function GET(
 
   const photo = await prisma.photo.findUnique({
     where: { id },
-    select: { id: true, projectId: true, objectKey: true, thumbnailKey: true },
+    select: {
+      id: true,
+      projectId: true,
+      objectKey: true,
+      thumbnailKey: true,
+      project: { select: { slug: true, pin: true, userId: true, status: true } },
+    },
   });
 
-  if (!photo) {
+  // 404 también sin permiso: no se confirma que la foto exista
+  if (!photo || !(await canViewPhotos(photo.project))) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 

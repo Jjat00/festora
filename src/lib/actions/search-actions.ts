@@ -2,6 +2,7 @@
 
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
+import { canAccessProject } from "@/lib/selection";
 import { generateQueryEmbedding } from "@/lib/ai/embeddings";
 
 export interface SearchResult {
@@ -21,6 +22,7 @@ export interface GallerySearchResult extends SearchResult {
 
 const MIN_SIMILARITY = 0.3;
 const MAX_QUERY_LENGTH = 200;
+const MAX_RESULTS = 50;
 
 /** Columnas de cada búsqueda; `p` es "Photo". */
 const PROJECT_COLUMNS = `p.id, p."thumbnailKey", p."originalFilename", p.width, p.height,
@@ -82,6 +84,7 @@ async function searchPhotos<T extends SearchResult>(
   query: string,
   limit: number,
 ): Promise<T[]> {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_RESULTS) return [];
   const trimmed = query.trim();
   if (!trimmed || trimmed.length > MAX_QUERY_LENGTH) return [];
 
@@ -119,12 +122,15 @@ export async function searchProjectPhotos(
 
 /**
  * Búsqueda semántica de fotos para la galería pública (cliente).
- * No requiere autenticación — la protección por PIN se maneja en la página.
+ * Una Server Action se puede llamar sin pasar por la página, así que el PIN se
+ * comprueba también aquí.
  */
 export async function searchGalleryPhotos(
   projectId: string,
   query: string,
   limit: number = 20,
 ): Promise<GallerySearchResult[]> {
+  if (!(await canAccessProject(projectId))) throw new Error("Not authorized");
+
   return searchPhotos<GallerySearchResult>(GALLERY_COLUMNS, projectId, query, limit);
 }

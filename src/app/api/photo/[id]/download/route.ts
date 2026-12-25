@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { canViewPhotos } from "@/lib/selection";
 import { r2Client } from "@/lib/r2";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { contentDispositionAttachment } from "@/lib/safe-filename";
@@ -12,10 +13,15 @@ export async function GET(
 
   const photo = await prisma.photo.findUnique({
     where: { id },
-    select: { objectKey: true, originalFilename: true },
+    select: {
+      objectKey: true,
+      originalFilename: true,
+      project: { select: { slug: true, pin: true, userId: true, status: true } },
+    },
   });
 
-  if (!photo) {
+  // 404 también sin permiso: no se confirma que la foto exista
+  if (!photo || !(await canViewPhotos(photo.project))) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
